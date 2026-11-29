@@ -70,39 +70,36 @@ jobs:
         run: |
           set -euo pipefail
 
-          cat <<'SCRIPT' > /tmp/patch_android.py
+          python3 -c '
           import re
           from pathlib import Path
 
           view_file = Path("android/app/src/main/kotlin/com/sprinttimer/sprint_timer/VitroGlassPlatformView.kt")
           if view_file.exists():
-              content = view_file.read_text(encoding="utf-8")
-              import_stmt = "import androidx.lifecycle.ViewTreeLifecycleOwner"
-              if import_stmt not in content:
-                  pkg_match = re.search(r"^package\s+[^\r\n]+\r?\n", content, flags=re.MULTILINE)
-                  if pkg_match:
-                      insert_at = pkg_match.end()
-                      content = content[:insert_at] + "\n" + import_stmt + "\n" + content[insert_at:]
+              text = view_file.read_text(encoding="utf-8")
+              imp = "import androidx.lifecycle.ViewTreeLifecycleOwner"
+              if imp not in text:
+                  m = re.search(r"^package\s+[^\r\n]+\r?\n", text, flags=re.MULTILINE)
+                  if m:
+                      text = text[:m.end()] + "\n" + imp + "\n" + text[m.end():]
                   else:
-                      content = import_stmt + "\n" + content
-                  view_file.write_text(content, encoding="utf-8")
+                      text = imp + "\n" + text
+              view_file.write_text(text, encoding="utf-8")
+              print("Patched VitroGlassPlatformView.kt")
 
           app_gradle = Path("android/app/build.gradle")
           if app_gradle.exists():
-              gradle_text = app_gradle.read_text(encoding="utf-8")
-              dep = "androidx.lifecycle:lifecycle-runtime-ktx"
-              if dep not in gradle_text:
-                  dep_line = '    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7"\n'
-                  m = re.search(r"dependencies\s*\{", gradle_text)
+              gtext = app_gradle.read_text(encoding="utf-8")
+              if "androidx.lifecycle:lifecycle-runtime-ktx" not in gtext:
+                  line = "    implementation \"androidx.lifecycle:lifecycle-runtime-ktx:2.8.7\"\n"
+                  m = re.search(r"dependencies\s*\{", gtext)
                   if m:
-                      idx = m.end()
-                      gradle_text = gradle_text[:idx] + "\n" + dep_line + gradle_text[idx:]
+                      gtext = gtext[:m.end()] + "\n" + line + gtext[m.end():]
                   else:
-                      gradle_text += "\ndependencies {\n" + dep_line + "}\n"
-                  app_gradle.write_text(gradle_text, encoding="utf-8")
-          SCRIPT
-
-          python3 /tmp/patch_android.py
+                      gtext += "\ndependencies {\n" + line + "}\n"
+                  app_gradle.write_text(gtext, encoding="utf-8")
+                  print("Patched android/app/build.gradle")
+          '
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
