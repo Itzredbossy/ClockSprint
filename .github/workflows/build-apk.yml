@@ -65,12 +65,27 @@ jobs:
           done
           rm -rf _extracted_src
 
-      - name: Patch VitroGlassPlatformView.kt, MainActivity.kt, and Gradle config
+      # The Kotlin lifecycle fix now lives in the project source (MainActivity extends
+      # FlutterFragmentActivity), so this step only relaxes lint for the release build.
+      - name: Patch Gradle config (lint only)
         shell: bash
         run: |
           set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
 
-          python3 -c 'import re; from pathlib import Path; vf = Path("android/app/src/main/kotlin/com/sprinttimer/sprint_timer/VitroGlassPlatformView.kt"); s = vf.read_text(encoding="utf-8"); s = s.replace("import androidx.lifecycle.ViewTreeLifecycleOwner\n", ""); s = re.sub(r"ViewTreeLifecycleOwner\.set\(\s*this\s*,", "setViewTreeLifecycleOwner(", s); s = re.sub(r"ViewTreeLifecycleOwner\.set\(\s*([^,]+?)\s*,", r"\1.setViewTreeLifecycleOwner(", s); imp = "import androidx.lifecycle.setViewTreeLifecycleOwner\n"; s = (s.replace("import androidx.lifecycle.ProcessLifecycleOwner\n", "import androidx.lifecycle.ProcessLifecycleOwner\n" + imp, 1) if "import androidx.lifecycle.ProcessLifecycleOwner\n" in s else imp + s) if imp not in s else s; vf.write_text(s, encoding="utf-8"); ma = Path("android/app/src/main/kotlin/com/sprinttimer/sprint_timer/MainActivity.kt"); m_text = ma.read_text(encoding="utf-8"); lif_imp = "import androidx.lifecycle.ProcessLifecycleOwner\nimport androidx.lifecycle.setViewTreeLifecycleOwner\n"; m_text = (re.sub(r"(^package\s+[^\r\n]+\r?\n)", r"\1\n" + lif_imp, m_text, count=1, flags=re.MULTILINE)) if "setViewTreeLifecycleOwner" not in m_text else m_text; m_text = re.sub(r"(override fun onCreate\([^\)]*\)[^{]*\{)", r"\1\n        runCatching { window?.decorView?.setViewTreeLifecycleOwner(ProcessLifecycleOwner.get()) }", m_text, count=1); ma.write_text(m_text, encoding="utf-8"); ag = Path("android/app/build.gradle"); g = ag.read_text(encoding="utf-8"); extras = [d for d in ["    implementation \"androidx.lifecycle:lifecycle-runtime-ktx:2.8.7\"\n", "    implementation \"androidx.lifecycle:lifecycle-process:2.8.7\"\n"] if d.strip().split(":")[1] not in g]; m = re.search(r"dependencies\s*\{", g); g = (g[:m.end()] + "\n" + "".join(extras) + g[m.end():]) if (extras and m) else g; lint_block = "\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n"; g = g + lint_block if "checkReleaseBuilds = false" not in g else g; ag.write_text(g, encoding="utf-8"); rg = Path("android/build.gradle"); r = rg.read_text(encoding="utf-8"); hook = "\nsubprojects {\n    tasks.configureEach { task ->\n        if (task.name.startsWith(\"lintVital\")) {\n            task.enabled = false\n        }\n    }\n}\n"; r = r + hook if "lintVital" not in r else r; rg.write_text(r, encoding="utf-8")'
+          ag = Path("android/app/build.gradle")
+          g = ag.read_text(encoding="utf-8")
+          if "checkReleaseBuilds = false" not in g:
+              g += "\nandroid {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n}\n"
+          ag.write_text(g, encoding="utf-8")
+
+          rg = Path("android/build.gradle")
+          r = rg.read_text(encoding="utf-8")
+          if "lintVital" not in r:
+              r += "\nsubprojects {\n    tasks.configureEach { task ->\n        if (task.name.startsWith(\"lintVital\")) {\n            task.enabled = false\n        }\n    }\n}\n"
+          rg.write_text(r, encoding="utf-8")
+          PY
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
