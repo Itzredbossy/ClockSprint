@@ -15,34 +15,39 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project ZIP automatically
+      # 2. Automatically extract ZIP
+      - name: Extract Flutter project
         shell: bash
         run: |
           set -euo pipefail
 
           if [ -f "$GITHUB_WORKSPACE/pubspec.yaml" ]; then
-            echo "Project already extracted."
+            echo "Flutter project already exists."
             exit 0
           fi
 
-          ZIP_FILE="$(find . -type f -iname '*.zip' \
+          ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
+            -type f -iname '*.zip' \
             -not -path '*/.git/*' | sort | head -n 1)"
 
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::No project ZIP or pubspec.yaml found."
+            echo "::error::No ZIP file found."
             exit 1
           fi
 
-          echo "Extracting $ZIP_FILE"
+          echo "Extracting: $ZIP_FILE"
+
           EXTRACT_DIR="$RUNNER_TEMP/sprint-timer-source"
           mkdir -p "$EXTRACT_DIR"
+
           unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          PUBSPEC="$(find "$EXTRACT_DIR" -type f \
-            -name pubspec.yaml -print -quit)"
+          PUBSPEC="$(find "$EXTRACT_DIR" \
+            -type f -name pubspec.yaml -print -quit)"
 
           if [ -z "$PUBSPEC" ]; then
             echo "::error::No Flutter project found inside ZIP."
@@ -50,26 +55,66 @@ jobs:
           fi
 
           PROJECT_DIR="$(dirname "$PUBSPEC")"
+
           rsync -a --exclude='.git/' \
             "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
 
+          test -f "$GITHUB_WORKSPACE/pubspec.yaml"
+
+      # 3. Install Java
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 4. Install Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      # 5. Accept every available Android SDK license
       - name: Accept ALL Android SDK licenses
         shell: bash
         run: |
-          set -e
-          set +o pipefail
-          yes | sdkmanager --licenses
-          set -o pipefail
+          set -euo pipefail
 
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort -V | tail -n 1)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found."
+            exit 1
+          fi
+
+          echo "Using: $SDKMANAGER"
+
+          # Repeat acceptance to handle all available license prompts.
+          for attempt in 1 2 3; do
+            set +o pipefail
+            yes | "$SDKMANAGER" --licenses
+            STATUS=${PIPESTATUS[1]}
+            set -o pipefail
+
+            if [ "$STATUS" -eq 0 ]; then
+              break
+            fi
+          done
+
+          # Final license check
+          set +e
+          OUTPUT="$(yes | "$SDKMANAGER" --licenses 2>&1)"
+          STATUS=$?
+          set -e
+
+          echo "$OUTPUT"
+
+          if echo "$OUTPUT" | grep -qi \
+            "licenses not accepted"; then
+            echo "::error::Android SDK licenses remain unaccepted."
+            exit 1
+          fi
+
+      # 6. Install required SDK components
       - name: Install Android SDK packages
         run: |
           sdkmanager \
@@ -77,6 +122,7 @@ jobs:
             "platforms;android-37" \
             "build-tools;36.0.0"
 
+      # 7. Install Flutter
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -84,6 +130,7 @@ jobs:
           channel: stable
           cache: true
 
+      # 8. Accept Flutter Android licenses
       - name: Accept Flutter Android licenses
         shell: bash
         run: |
@@ -91,21 +138,27 @@ jobs:
           yes | flutter doctor --android-licenses
           set -o pipefail
 
-      - name: Verify toolchain
+      # 9. Verify installations
+      - name: Verify environment
         run: |
           flutter --version
           flutter doctor -v
+          java -version
+          sdkmanager --list_installed
 
-      - name: Get dependencies
+      # 10. Download Flutter dependencies
+      - name: Get Flutter dependencies
         run: flutter pub get
 
+      # 11. Build release APK
       - name: Build release APK
         run: flutter build apk --release
 
+      # 12. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: sprint-timer-release-apk
+          name: SprintTimer-Release-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
