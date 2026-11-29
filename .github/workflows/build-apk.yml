@@ -1,132 +1,110 @@
-name: Build Sprint Timer APK
+name: Build SprintTimer APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: "Path to project zip (leave blank to auto-detect SprintTimer-Vitro-Integrated.zip or first .zip)"
+        required: false
+        default: ""
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Download repository
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Automatically extract ZIP
-      - name: Extract Flutter project
+      - name: Extract project zip automatically
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ -f "$GITHUB_WORKSPACE/pubspec.yaml" ]; then
-            echo "Flutter project already exists."
-            exit 0
-          fi
-
-          ZIP_FILE="$(find "$GITHUB_WORKSPACE" \
-            -type f -iname '*.zip' \
-            -not -path '*/.git/*' | sort | head -n 1)"
-
+          ZIP_FILE="${{ inputs.zip_path }}"
           if [ -z "$ZIP_FILE" ]; then
-            echo "::error::No ZIP file found."
+            if [ -f "SprintTimer-Vitro-Integrated.zip" ]; then
+              ZIP_FILE="SprintTimer-Vitro-Integrated.zip"
+            else
+              ZIP_FILE="$(find . -maxdepth 2 -name '*.zip' | head -n 1)"
+            fi
+          fi
+
+          if [ -z "$ZIP_FILE" ] || [ ! -f "$ZIP_FILE" ]; then
+            echo "Error: No .zip archive found."
             exit 1
           fi
 
-          echo "Extracting: $ZIP_FILE"
+          echo "Extracting $ZIP_FILE..."
+          mkdir -p _extracted_src
+          unzip -o -q "$ZIP_FILE" -x ".github/workflows/*" -d _extracted_src
 
-          EXTRACT_DIR="$RUNNER_TEMP/sprint-timer-source"
-          mkdir -p "$EXTRACT_DIR"
+          # If the zip contains a single top-level directory, step into it
+          SRC_ROOT="_extracted_src"
+          SUBDIRS=("_extracted_src"/*/)
+          if [ "${#SUBDIRS[@]}" -eq 1 ] && [ -d "${SUBDIRS[0]}" ] && [ ! -f "_extracted_src/pubspec.yaml" ]; then
+            SRC_ROOT="${SUBDIRS[0]%/}"
+          fi
 
-          unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
-
-          PUBSPEC="$(find "$EXTRACT_DIR" \
-            -type f -name pubspec.yaml -print -quit)"
-
-          if [ -z "$PUBSPEC" ]; then
-            echo "::error::No Flutter project found inside ZIP."
+          if [ ! -f "$SRC_ROOT/pubspec.yaml" ]; then
+            echo "Error: pubspec.yaml not found in extracted archive."
+            find "$SRC_ROOT" -maxdepth 3
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$PUBSPEC")"
+          # Move extracted project files into current workspace without touching .github
+          shopt -s dotglob nullglob
+          for item in "$SRC_ROOT"/*; do
+            base="$(basename "$item")"
+            if [ "$base" != ".github" ] && [ "$base" != "$(basename "$ZIP_FILE")" ]; then
+              rm -rf "./$base"
+              mv "$item" "./"
+            fi
+          done
+          rm -rf _extracted_src
 
-          rsync -a --exclude='.git/' \
-            "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
-
-          test -f "$GITHUB_WORKSPACE/pubspec.yaml"
-
-      # 3. Install Java
       - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      # 4. Install Android SDK & accept base licenses
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
         with:
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
+          channel: stable
+          cache: true
 
-      # 5. Install required SDK packages and accept any new package licenses
-      - name: Install Android SDK packages and accept licenses
+      - name: Accept Android SDK licenses and fix Gradle permissions
         shell: bash
         run: |
           set -euo pipefail
 
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-37" \
-            "build-tools;36.0.0"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
+          echo "Using Android SDK at: $SDK_DIR"
 
-          set +o pipefail
-          yes | sdkmanager --licenses > /dev/null
-          set -o pipefail
+          yes | sdkmanager --sdk_root="$SDK_DIR" --licenses >/dev/null || true
+          mkdir -p "$SDK_DIR/licenses"
+          printf "8933bad161af4178b1185d1a37fbf41ea5269c55\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$SDK_DIR/licenses/android-sdk-license"
+          printf "84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
 
-      # 6. Install Flutter
-      - name: Set up Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.50.0'
-          channel: stable
-          cache: true
+          if [ -f "android/gradlew" ]; then
+            chmod +x android/gradlew
+          fi
 
-      # 7. Accept Flutter Android licenses
-      - name: Accept Flutter Android licenses
+      - name: Install dependencies and build APK
         shell: bash
         run: |
-          set +o pipefail
-          yes | flutter doctor --android-licenses > /dev/null
-          set -o pipefail
+          set -euo pipefail
+          flutter pub get
+          flutter build apk --release
 
-      # 8. Verify installations
-      - name: Verify environment
-        run: |
-          flutter --version
-          flutter doctor -v
-          java -version
-          sdkmanager --list_installed
-
-      # 9. Download Flutter dependencies
-      - name: Get Flutter dependencies
-        run: flutter pub get
-
-      # 10. Build release APK
-      - name: Build release APK
-        run: flutter build apk --release
-
-      # 11. Upload APK
-      - name: Upload APK
+      - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SprintTimer-Release-APK
+          name: sprint-timer-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
-          retention-days: 14
           
