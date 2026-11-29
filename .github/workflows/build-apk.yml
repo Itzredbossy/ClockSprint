@@ -38,10 +38,10 @@ jobs:
           fi
 
           echo "Extracting $ZIP_FILE..."
+          rm -rf _extracted_src build android/.gradle
           mkdir -p _extracted_src
           unzip -o -q "$ZIP_FILE" -x ".github/workflows/*" -d _extracted_src
 
-          # If the zip contains a single top-level directory, step into it
           SRC_ROOT="_extracted_src"
           SUBDIRS=("_extracted_src"/*/)
           if [ "${#SUBDIRS[@]}" -eq 1 ] && [ -d "${SUBDIRS[0]}" ] && [ ! -f "_extracted_src/pubspec.yaml" ]; then
@@ -54,7 +54,6 @@ jobs:
             exit 1
           fi
 
-          # Move extracted project files into current workspace without touching .github
           shopt -s dotglob nullglob
           for item in "$SRC_ROOT"/*; do
             base="$(basename "$item")"
@@ -64,6 +63,34 @@ jobs:
             fi
           done
           rm -rf _extracted_src
+
+      - name: Patch ViewTreeLifecycleOwner import and AndroidX lifecycle dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VIEW_FILE="android/app/src/main/kotlin/com/sprinttimer/sprint_timer/VitroGlassPlatformView.kt"
+          if [ -f "$VIEW_FILE" ] && ! grep -q "import androidx.lifecycle.ViewTreeLifecycleOwner" "$VIEW_FILE"; then
+            sed -i '1i import androidx.lifecycle.ViewTreeLifecycleOwner' "$VIEW_FILE"
+          fi
+
+          APP_GRADLE="android/app/build.gradle"
+          if [ -f "$APP_GRADLE" ] && ! grep -q "androidx.lifecycle:lifecycle-runtime-ktx" "$APP_GRADLE"; then
+            python3 - <<'EOF'
+from pathlib import Path
+
+p = Path("android/app/build.gradle")
+text = p.read_text(encoding="utf-8")
+dep_line = '    implementation "androidx.lifecycle:lifecycle-runtime-ktx:2.8.7"\n'
+
+if "dependencies {" in text:
+    text = text.replace("dependencies {\n", "dependencies {\n" + dep_line, 1)
+else:
+    text += "\ndependencies {\n" + dep_line + "}\n"
+
+p.write_text(text, encoding="utf-8")
+EOF
+          fi
 
       - name: Set up Java 17
         uses: actions/setup-java@v4
@@ -99,9 +126,10 @@ jobs:
         run: |
           set -euo pipefail
           flutter pub get
-          flutter build apk --release
+          flutter build apk --release --verbose
 
       - name: Upload release APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: sprint-timer-release-apk
