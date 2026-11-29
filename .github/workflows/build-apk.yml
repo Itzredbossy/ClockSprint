@@ -1,4 +1,3 @@
-
 name: Build Sprint Timer APK
 
 on:
@@ -68,61 +67,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 4. Install Android SDK
+      # 4. Install Android SDK & accept base licenses
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
 
-      # 5. Accept every available Android SDK license
-      - name: Accept ALL Android SDK licenses
+      # 5. Install required SDK packages and accept any new package licenses
+      - name: Install Android SDK packages and accept licenses
         shell: bash
         run: |
           set -euo pipefail
 
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -n 1)"
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "::error::sdkmanager not found."
-            exit 1
-          fi
-
-          echo "Using: $SDKMANAGER"
-
-          # Repeat acceptance to handle all available license prompts.
-          for attempt in 1 2 3; do
-            set +o pipefail
-            yes | "$SDKMANAGER" --licenses
-            STATUS=${PIPESTATUS[1]}
-            set -o pipefail
-
-            if [ "$STATUS" -eq 0 ]; then
-              break
-            fi
-          done
-
-          # Final license check
-          set +e
-          OUTPUT="$(yes | "$SDKMANAGER" --licenses 2>&1)"
-          STATUS=$?
-          set -e
-
-          echo "$OUTPUT"
-
-          if echo "$OUTPUT" | grep -qi \
-            "licenses not accepted"; then
-            echo "::error::Android SDK licenses remain unaccepted."
-            exit 1
-          fi
-
-      # 6. Install required SDK components
-      - name: Install Android SDK packages
-        run: |
           sdkmanager \
             "platform-tools" \
             "platforms;android-37" \
             "build-tools;36.0.0"
 
-      # 7. Install Flutter
+          set +o pipefail
+          yes | sdkmanager --licenses > /dev/null
+          set -o pipefail
+
+      # 6. Install Flutter
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -130,15 +97,15 @@ jobs:
           channel: stable
           cache: true
 
-      # 8. Accept Flutter Android licenses
+      # 7. Accept Flutter Android licenses
       - name: Accept Flutter Android licenses
         shell: bash
         run: |
           set +o pipefail
-          yes | flutter doctor --android-licenses
+          yes | flutter doctor --android-licenses > /dev/null
           set -o pipefail
 
-      # 9. Verify installations
+      # 8. Verify installations
       - name: Verify environment
         run: |
           flutter --version
@@ -146,15 +113,15 @@ jobs:
           java -version
           sdkmanager --list_installed
 
-      # 10. Download Flutter dependencies
+      # 9. Download Flutter dependencies
       - name: Get Flutter dependencies
         run: flutter pub get
 
-      # 11. Build release APK
+      # 10. Build release APK
       - name: Build release APK
         run: flutter build apk --release
 
-      # 12. Upload APK
+      # 11. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
